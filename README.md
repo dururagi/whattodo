@@ -12,11 +12,15 @@
 
 ## 실행 방법 (Windows)
 1. `Claude_helpinghand` 폴더에서 터미널(또는 PowerShell) 열기
-2. 실행:
+2. (권장) PDF 파싱 정확도 향상을 위해 1회 설치:
+   ```powershell
+   py -m pip install pypdf
+   ```
+3. 실행:
    ```powershell
    py server.py
    ```
-3. 브라우저에서 접속:
+4. 브라우저에서 접속:
    - `http://localhost:8000`
 
 ## 동작 방식
@@ -26,6 +30,20 @@
 - 같은 사건 폴더의 `Log.txt`에 질문/답변을 **append(누적 저장)**
   - `Log.txt` 없으면 자동 생성
   - 있으면 뒤에 계속 이어서 기록
+
+## 문서 파싱 지원
+- `.txt`, `.md`, `.csv`, `.json`, `.xml`, `.yaml`, `.yml`, `.log`, `.rtf` 등 텍스트 파일
+- `.docx` (내장 파서)
+- `.pdf` (`pypdf` 우선, 없으면 `pdftotext` 시도)
+- `.doc` (`antiword`/`catdoc`/`LibreOffice` 중 설치된 도구 사용)
+
+### .doc / .pdf가 안 읽히면
+- PDF:
+  - `py -m pip install pypdf`
+- DOC(구형 Word): 아래 중 하나 설치
+  - LibreOffice (soffice)
+  - antiword
+  - catdoc
 
 ## 참고
 - 모델명은 Claude 콘솔에서 지원되는 정확한 ID를 입력해야 합니다.

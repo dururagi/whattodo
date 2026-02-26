@@ -1,23 +1,143 @@
 #!/usr/bin/env python3
 import json
+import shutil
+import subprocess
+import tempfile
+import zipfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib import request, error
+from urllib import error, request
+from xml.etree import ElementTree
 
 BASE_DIR = Path(__file__).resolve().parent
 HTML_FILE = BASE_DIR / "claude_helpinghand.html"
+MAX_CHARS_PER_FILE = 150000
+TEXT_EXTENSIONS = {
+    ".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".log", ".rtf", ".py",
+}
+
+
+def read_text_with_fallback(file_path: Path):
+    for enc in ("utf-8", "cp949", "euc-kr", "latin-1"):
+        try:
+            return file_path.read_text(encoding=enc)
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeDecodeError("unknown", b"", 0, 1, "지원하는 텍스트 인코딩으로 읽을 수 없음")
+
+
+def parse_docx(file_path: Path):
+    # 외부 라이브러리 없이 docx(=zip+xml)에서 본문 텍스트 추출
+    with zipfile.ZipFile(file_path, "r") as zf:
+        xml = zf.read("word/document.xml")
+    root = ElementTree.fromstring(xml)
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    lines = []
+    for paragraph in root.findall(".//w:p", ns):
+        runs = [t.text or "" for t in paragraph.findall(".//w:t", ns)]
+        line = "".join(runs).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def run_command_text(cmd):
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout or "명령 실행 실패").strip())
+    return result.stdout
+
+
+def parse_doc(file_path: Path):
+    # 오래된 .doc는 전용 툴이 필요함. 가능한 도구를 순서대로 시도.
+    if shutil.which("antiword"):
+        return run_command_text(["antiword", str(file_path)])
+    if shutil.which("catdoc"):
+        return run_command_text(["catdoc", str(file_path)])
+    if shutil.which("soffice"):
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            subprocess.run(
+                ["soffice", "--headless", "--convert-to", "txt:Text", "--outdir", str(out_dir), str(file_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            converted = out_dir / f"{file_path.stem}.txt"
+            if converted.exists():
+                return read_text_with_fallback(converted)
+    raise RuntimeError(
+        ".doc 파일 파싱 도구가 없습니다. Windows에서 아래 중 하나를 설치하세요: "
+        "LibreOffice(soffice), antiword, catdoc"
+    )
+
+
+def parse_pdf(file_path: Path):
+    # 1) PyPDF 우선
+    try:
+        from pypdf import PdfReader  # type: ignore
+
+        reader = PdfReader(str(file_path))
+        pages = []
+        for idx, page in enumerate(reader.pages, start=1):
+            pages.append(f"--- PDF 페이지 {idx} ---\n{page.extract_text() or ''}")
+        return "\n".join(pages).strip()
+    except Exception:
+        pass
+
+    # 2) 시스템 pdftotext fallback
+    if shutil.which("pdftotext"):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = Path(td) / "output.txt"
+            subprocess.run(
+                ["pdftotext", "-layout", str(file_path), str(out_file)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if out_file.exists():
+                return read_text_with_fallback(out_file)
+
+    raise RuntimeError(
+        "PDF 파싱에 실패했습니다. `pip install pypdf` 또는 poppler(pdftotext)를 설치하세요."
+    )
+
+
+def extract_text(file_path: Path):
+    ext = file_path.suffix.lower()
+
+    if ext in TEXT_EXTENSIONS:
+        return read_text_with_fallback(file_path)
+    if ext == ".docx":
+        return parse_docx(file_path)
+    if ext == ".doc":
+        return parse_doc(file_path)
+    if ext == ".pdf":
+        return parse_pdf(file_path)
+
+    # 확장자가 애매하면 텍스트 시도로 한 번 읽어봄
+    try:
+        return read_text_with_fallback(file_path)
+    except Exception:
+        return "[지원하지 않는 형식이라 내용을 읽지 못함]"
 
 
 def read_case_files(case_dir: Path):
     file_texts = []
     for file_path in sorted(case_dir.iterdir()):
-        if file_path.is_file():
-            try:
-                content = file_path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                content = "[텍스트가 아닌 파일이어서 내용을 읽지 못함]"
-            file_texts.append(f"===== 파일명: {file_path.name} =====\n{content}\n")
+        if not file_path.is_file():
+            continue
+
+        try:
+            content = extract_text(file_path)
+            if len(content) > MAX_CHARS_PER_FILE:
+                content = content[:MAX_CHARS_PER_FILE] + "\n[내용이 길어 일부만 전송됨]"
+        except Exception as e:
+            content = f"[파일 파싱 실패: {e}]"
+
+        file_texts.append(f"===== 파일명: {file_path.name} =====\n{content}\n")
+
     return "\n".join(file_texts)
 
 
